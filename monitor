@@ -1,0 +1,109 @@
+import psutil
+import time
+import logging
+import logging.handlers  # 导入 handlers 模块
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
+import os
+import datetime
+
+# --- 配置区域 ---
+LOG_FILE_BASE_PATH = 'D:/log/monitor.log' # 日志文件的基础路径
+ALERT_THRESHOLD_CPU = 80  # CPU 使用率告警阈值 (%)
+ALERT_THRESHOLD_MEMORY = 85 # 内存使用率告警阈值 (%)
+ALERT_THRESHOLD_DISK = 50   # 磁盘占用率告警阈值 (%)
+WATCHED_DIRECTORY = 'D:/' # 需要监控的目录
+CHECK_INTERVAL = 5  # 系统指标检查间隔（秒）
+# --- 配置区域结束 ---
+
+class FileChangeHandler(FileSystemEventHandler):
+    """定义文件系统事件处理器"""
+    def on_modified(self, event):
+        if not event.is_directory and event.src_path.endswith('.csv'):
+            logging.warning(f"文件被修改: {event.src_path}")
+
+    def on_created(self, event):
+        if not event.is_directory and event.src_path.endswith('.csv'):
+            logging.info(f"文件被创建: {event.src_path}")
+
+    def on_deleted(self, event):
+        if not event.is_directory and event.src_path.endswith('.csv'):
+            logging.warning(f"文件被删除: {event.src_path}")
+
+def setup_logging():
+    """设置日志记录，使用 TimedRotatingFileHandler 按天分割日志"""
+    # 确保日志文件的目录存在
+    log_dir = os.path.dirname(LOG_FILE_BASE_PATH)
+    if log_dir and not os.path.exists(log_dir):
+        os.makedirs(log_dir, exist_ok=True)
+    
+    # 创建一个 TimedRotatingFileHandler
+    # when='midnight': 在午夜（00:00:00）滚动日志
+    # interval=1: 滚动间隔为1天
+    # backupCount=7: 保留最近7个日志文件，更早的会被删除
+    # atTime: 指定滚动的具体时间点，23:59:59
+    file_handler = logging.handlers.TimedRotatingFileHandler(
+        filename=LOG_FILE_BASE_PATH,
+        when='midnight',       # 每天
+        interval=1,            # 间隔1天
+        backupCount=7,         # 保留7个备份
+        atTime=datetime.time(hour=23, minute=59, second=59), # 在 23:59:59 滚动
+        encoding='utf-8'
+    )
+    
+    # 设置日志格式
+    formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+    file_handler.setFormatter(formatter)
+
+    # 获取根日志记录器并配置
+    logger = logging.getLogger()
+    logger.setLevel(logging.INFO)
+    logger.addHandler(file_handler)
+    
+    # 同时添加一个控制台处理器，方便实时查看
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    logger.addHandler(console_handler)
+
+def check_system_resources():
+    """检查系统资源使用情况"""
+    # 检查 CPU
+    cpu_percent = psutil.cpu_percent(interval=1)
+    if cpu_percent > ALERT_THRESHOLD_CPU:
+        logging.warning(f"CPU 使用率过高: {cpu_percent}%")
+
+    # 检查内存
+    memory_info = psutil.virtual_memory()
+    memory_percent = memory_info.percent
+    if memory_percent > ALERT_THRESHOLD_MEMORY:
+        logging.warning(f"内存使用率过高: {memory_percent}%")
+
+    # 检查磁盘
+    disk_usage = psutil.disk_usage('D:\\') # Windows下需指定盘符
+    disk_percent = (disk_usage.used / disk_usage.total) * 100
+    if disk_percent > ALERT_THRESHOLD_DISK:
+        logging.warning(f"磁盘空间不足: {disk_percent:.2f}% used")
+
+def start_file_monitoring():
+    """启动文件监控"""
+    event_handler = FileChangeHandler()
+    observer = Observer()
+    observer.schedule(event_handler, path=WATCHED_DIRECTORY, recursive=True)
+    observer.start()
+    logging.info(f"开始监控目录: {WATCHED_DIRECTORY}")
+    return observer
+
+if __name__ == "__main__":
+    setup_logging()
+    
+    observer = start_file_monitoring()
+    
+    try:
+        while True:
+            check_system_resources()
+            time.sleep(CHECK_INTERVAL)
+    except KeyboardInterrupt:
+        logging.info("监控脚本被用户中断")
+    finally:
+        observer.stop()
+        observer.join()
